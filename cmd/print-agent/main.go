@@ -466,10 +466,25 @@ func runAgent(ctx context.Context, configPath string, port int, bind string, log
 	go up.Run(agentCtx)
 
 	rep := telemetry.New(telemetry.Deps{
-		Config:    cfgStore,
-		Registry:  reg,
-		Queue:     q,
-		Updater:   up,
+		Config:   cfgStore,
+		Registry: reg,
+		Queue:    q,
+		Updater:  up,
+		DetectPrinters: func(dCtx context.Context) []telemetry.SpoolerPrinter {
+			raw, err := server.DetectSystemPrinters(dCtx)
+			if err != nil || len(raw) == 0 {
+				return nil
+			}
+			out := make([]telemetry.SpoolerPrinter, 0, len(raw))
+			for _, p := range raw {
+				out = append(out, telemetry.SpoolerPrinter{
+					Name:          p.Name,
+					MakeAndModel:  p.MakeAndModel,
+					SuggestedType: p.SuggestedType,
+				})
+			}
+			return out
+		},
 		StartedAt: startedAt,
 		Log:       log,
 	})

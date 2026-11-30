@@ -38,19 +38,27 @@ type Status struct {
 
 // HeartbeatPayload is the JSON body POSTed to Telemetry.EndpointURL.
 type HeartbeatPayload struct {
-	Hostname         string           `json:"hostname"`
-	OS               string           `json:"os"`
-	Arch             string           `json:"arch"`
-	Version          string           `json:"version"`
-	Commit           string           `json:"commit"`
-	BuildTime        string           `json:"build_time"`
-	UptimeSec        int64            `json:"uptime_sec"`
-	SentAt           time.Time        `json:"sent_at"`
-	Tenant           config.Tenant    `json:"tenant"`
-	Printers         []PrinterState   `json:"printers"`
-	Jobs             JobsSummary      `json:"jobs"`
-	RecentFailedJobs []FailedJobBrief `json:"recent_failed_jobs,omitempty"`
-	Updater          updater.Status   `json:"updater"`
+	Hostname         string            `json:"hostname"`
+	OS               string            `json:"os"`
+	Arch             string            `json:"arch"`
+	Version          string            `json:"version"`
+	Commit           string            `json:"commit"`
+	BuildTime        string            `json:"build_time"`
+	UptimeSec        int64             `json:"uptime_sec"`
+	SentAt           time.Time         `json:"sent_at"`
+	Tenant           config.Tenant     `json:"tenant"`
+	Printers         []PrinterState    `json:"printers"`
+	DetectedPrinters []SpoolerPrinter  `json:"detected_printers,omitempty"`
+	Jobs             JobsSummary       `json:"jobs"`
+	RecentFailedJobs []FailedJobBrief  `json:"recent_failed_jobs,omitempty"`
+	Updater          updater.Status    `json:"updater"`
+}
+
+// SpoolerPrinter represents an OS-level printer visible in Windows Spooler / CUPS.
+type SpoolerPrinter struct {
+	Name          string `json:"name"`
+	MakeAndModel  string `json:"make_and_model,omitempty"`
+	SuggestedType string `json:"suggested_type,omitempty"`
 }
 
 // PrinterState describes a single registered printer in the heartbeat.
@@ -87,13 +95,14 @@ type HeartbeatResponse struct {
 
 // Deps holds the runtime dependencies read by the Reporter.
 type Deps struct {
-	Config     *config.Store
-	Registry   *printer.Registry
-	Queue      *queue.Queue
-	Updater    *updater.Updater
-	StartedAt  time.Time
-	Log        *slog.Logger
-	HTTPClient *http.Client
+	Config         *config.Store
+	Registry       *printer.Registry
+	Queue          *queue.Queue
+	Updater        *updater.Updater
+	DetectPrinters func(ctx context.Context) []SpoolerPrinter
+	StartedAt      time.Time
+	Log            *slog.Logger
+	HTTPClient     *http.Client
 }
 
 // Reporter periodically pushes HeartbeatPayload over HTTPS.
@@ -277,6 +286,13 @@ func (r *Reporter) buildPayload(cfg config.Config) HeartbeatPayload {
 		upStatus = r.deps.Updater.GetStatus()
 	}
 
+	var detected []SpoolerPrinter
+	if r.deps.DetectPrinters != nil {
+		detCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		detected = r.deps.DetectPrinters(detCtx)
+		cancel()
+	}
+
 	return HeartbeatPayload{
 		Hostname:         r.hostname,
 		OS:               runtime.GOOS,
@@ -288,6 +304,7 @@ func (r *Reporter) buildPayload(cfg config.Config) HeartbeatPayload {
 		SentAt:           time.Now().UTC(),
 		Tenant:           cfg.Tenant,
 		Printers:         printers,
+		DetectedPrinters: detected,
 		Jobs:             jobsSummary,
 		RecentFailedJobs: recentFailed,
 		Updater:          upStatus,
