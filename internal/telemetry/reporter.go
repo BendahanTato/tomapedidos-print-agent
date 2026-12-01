@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/tomapedidos/print-agent/internal/config"
+	"github.com/tomapedidos/print-agent/internal/logging"
 	"github.com/tomapedidos/print-agent/internal/printer"
 	"github.com/tomapedidos/print-agent/internal/queue"
 	"github.com/tomapedidos/print-agent/internal/updater"
@@ -38,20 +39,24 @@ type Status struct {
 
 // HeartbeatPayload is the JSON body POSTed to Telemetry.EndpointURL.
 type HeartbeatPayload struct {
-	Hostname         string            `json:"hostname"`
-	OS               string            `json:"os"`
-	Arch             string            `json:"arch"`
-	Version          string            `json:"version"`
-	Commit           string            `json:"commit"`
-	BuildTime        string            `json:"build_time"`
-	UptimeSec        int64             `json:"uptime_sec"`
-	SentAt           time.Time         `json:"sent_at"`
-	Tenant           config.Tenant     `json:"tenant"`
-	Printers         []PrinterState    `json:"printers"`
-	DetectedPrinters []SpoolerPrinter  `json:"detected_printers,omitempty"`
-	Jobs             JobsSummary       `json:"jobs"`
-	RecentFailedJobs []FailedJobBrief  `json:"recent_failed_jobs,omitempty"`
-	Updater          updater.Status    `json:"updater"`
+	Hostname            string           `json:"hostname"`
+	OS                  string           `json:"os"`
+	Arch                string           `json:"arch"`
+	Version             string           `json:"version"`
+	Commit              string           `json:"commit"`
+	BuildTime           string           `json:"build_time"`
+	UptimeSec           int64            `json:"uptime_sec"`
+	SentAt              time.Time        `json:"sent_at"`
+	Tenant              config.Tenant    `json:"tenant"`
+	System              SystemInfo       `json:"system"`
+	Printers            []PrinterState   `json:"printers"`
+	DetectedPrinters    []SpoolerPrinter `json:"detected_printers,omitempty"`
+	Jobs                JobsSummary      `json:"jobs"`
+	RecentFailedJobs    []FailedJobBrief `json:"recent_failed_jobs,omitempty"`
+	RecentErrorLogs     []string         `json:"recent_error_logs,omitempty"`
+	LogTail             string           `json:"log_tail,omitempty"`
+	ExtendedDiagnostics string           `json:"extended_diagnostics,omitempty"`
+	Updater             updater.Status   `json:"updater"`
 }
 
 // SpoolerPrinter represents an OS-level printer visible in Windows Spooler / CUPS.
@@ -91,6 +96,7 @@ type FailedJobBrief struct {
 type HeartbeatResponse struct {
 	OK            bool   `json:"ok"`
 	TargetVersion string `json:"target_version,omitempty"`
+	RequestLogs   bool   `json:"request_logs,omitempty"`
 }
 
 // Deps holds the runtime dependencies read by the Reporter.
@@ -99,6 +105,8 @@ type Deps struct {
 	Registry       *printer.Registry
 	Queue          *queue.Queue
 	Updater        *updater.Updater
+	LogRing        *logging.RingBuffer
+	LogFilePath    func() string
 	DetectPrinters func(ctx context.Context) []SpoolerPrinter
 	StartedAt      time.Time
 	Log            *slog.Logger
@@ -178,6 +186,10 @@ func (r *Reporter) Run(ctx context.Context) {
 // SendOnce builds and sends a single heartbeat immediately. Returns an error
 // if telemetry is not configured or the remote server rejects the request.
 func (r *Reporter) SendOnce(ctx context.Context) error {
+	return r.send(ctx, false)
+}
+
+func (r *Reporter) send(ctx context.Context, includeExtended bool) error {
 	if r.deps.Config == nil {
 		return fmt.Errorf("config store unavailable")
 	}
@@ -187,7 +199,7 @@ func (r *Reporter) SendOnce(ctx context.Context) error {
 		return fmt.Errorf("telemetry.endpoint_url is empty")
 	}
 
-	payload := r.buildPayload(cfg)
+	payload := r.buildPayload(cfg, includeExtended)
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -231,11 +243,15 @@ func (r *Reporter) SendOnce(ctx context.Context) error {
 		if hbResp.TargetVersion != "" && cfg.AutoUpdate.Enabled && r.deps.Updater != nil {
 			r.deps.Updater.TriggerTargetVersion(hbResp.TargetVersion)
 		}
+		if hbResp.RequestLogs && !includeExtended {
+			// Upload full extended diagnostics once in a follow-up request.
+			_ = r.send(ctx, true)
+		}
 	}
 	return nil
 }
 
-func (r *Reporter) buildPayload(cfg config.Config) HeartbeatPayload {
+func (r *Reporter) buildPayload(cfg config.Config, includeExtended bool) HeartbeatPayload {
 	var printers []PrinterState
 	if r.deps.Registry != nil {
 		all := r.deps.Registry.All()
@@ -293,22 +309,110 @@ func (r *Reporter) buildPayload(cfg config.Config) HeartbeatPayload {
 		cancel()
 	}
 
-	return HeartbeatPayload{
-		Hostname:         r.hostname,
-		OS:               runtime.GOOS,
-		Arch:             runtime.GOARCH,
-		Version:          version.Version,
-		Commit:           version.Commit,
-		BuildTime:        version.BuildTime,
-		UptimeSec:        int64(time.Since(r.deps.StartedAt).Seconds()),
-		SentAt:           time.Now().UTC(),
-		Tenant:           cfg.Tenant,
-		Printers:         printers,
-		DetectedPrinters: detected,
-		Jobs:             jobsSummary,
-		RecentFailedJobs: recentFailed,
-		Updater:          upStatus,
+	var recentErrors []string
+	var logTail string
+	if r.deps.LogRing != nil {
+		recentErrors = r.deps.LogRing.ErrorLines(30)
+		logTail = r.deps.LogRing.Tail(60)
 	}
+	if logTail == "" && r.deps.LogFilePath != nil {
+		logTail = readFileTailLines(r.deps.LogFilePath(), 60, 24*1024)
+	}
+
+	var extended string
+	if includeExtended {
+		extended = r.buildExtendedDiagnostics(cfg)
+	}
+
+	return HeartbeatPayload{
+		Hostname:            r.hostname,
+		OS:                  runtime.GOOS,
+		Arch:                runtime.GOARCH,
+		Version:             version.Version,
+		Commit:              version.Commit,
+		BuildTime:           version.BuildTime,
+		UptimeSec:           int64(time.Since(r.deps.StartedAt).Seconds()),
+		SentAt:              time.Now().UTC(),
+		Tenant:              cfg.Tenant,
+		System:              collectSystemInfo(),
+		Printers:            printers,
+		DetectedPrinters:    detected,
+		Jobs:                jobsSummary,
+		RecentFailedJobs:    recentFailed,
+		RecentErrorLogs:     recentErrors,
+		LogTail:             logTail,
+		ExtendedDiagnostics: extended,
+		Updater:             upStatus,
+	}
+}
+
+func (r *Reporter) buildExtendedDiagnostics(cfg config.Config) string {
+	var sb strings.Builder
+	sb.WriteString("=== SANITIZED CONFIG ===\n")
+	sanitized := cfg
+	if sanitized.Panel.PIN != "" {
+		sanitized.Panel.PIN = "****"
+	}
+	if sanitized.Telemetry.Token != "" {
+		sanitized.Telemetry.Token = "****"
+	}
+	if cfgBytes, err := json.MarshalIndent(sanitized, "", "  "); err == nil {
+		sb.Write(cfgBytes)
+		sb.WriteString("\n\n")
+	}
+
+	sb.WriteString("=== AGENT LOG (LAST 500 LINES) ===\n")
+	var fileLogs string
+	if r.deps.LogFilePath != nil {
+		fileLogs = readFileTailLines(r.deps.LogFilePath(), 500, 128*1024)
+	}
+	if fileLogs != "" {
+		sb.WriteString(fileLogs)
+	} else if r.deps.LogRing != nil {
+		sb.WriteString(r.deps.LogRing.Tail(120))
+	} else {
+		sb.WriteString("(no log lines available)")
+	}
+	sb.WriteByte('\n')
+	return sb.String()
+}
+
+func readFileTailLines(path string, maxLines int, maxBytes int64) string {
+	if path == "" {
+		return ""
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+
+	stat, err := f.Stat()
+	if err != nil || stat.Size() == 0 {
+		return ""
+	}
+	offset := int64(0)
+	if stat.Size() > maxBytes {
+		offset = stat.Size() - maxBytes
+	}
+	if offset > 0 {
+		_, _ = f.Seek(offset, io.SeekStart)
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxBytes))
+	if err != nil || len(raw) == 0 {
+		return ""
+	}
+	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	if offset > 0 {
+		if nl := strings.IndexByte(text, '\n'); nl >= 0 {
+			text = text[nl+1:]
+		}
+	}
+	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
+	if len(lines) > maxLines {
+		lines = lines[len(lines)-maxLines:]
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (r *Reporter) isEnabled() bool {

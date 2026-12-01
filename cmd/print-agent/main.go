@@ -341,7 +341,8 @@ func runAgent(ctx context.Context, configPath string, port int, bind string, log
 	if isWindowsService {
 		logPath = defaultWindowsLogPath()
 	}
-	log, logCloser := openAgentLogger(level, logPath)
+	logRing := logging.NewRingBuffer(120, 40)
+	log, logCloser := openAgentLogger(level, logPath, logRing)
 	defer func() {
 		if logCloser != nil {
 			if err := logCloser.Close(); err != nil {
@@ -358,7 +359,7 @@ func runAgent(ctx context.Context, configPath string, port int, bind string, log
 	}
 	cfg := cfgStore.Get()
 	if cfg.LogFile != "" && cfg.LogFile != logPath {
-		newLog, newCloser := openAgentLogger(level, cfg.LogFile)
+		newLog, newCloser := openAgentLogger(level, cfg.LogFile, logRing)
 		if logCloser != nil {
 			if closeErr := logCloser.Close(); closeErr != nil {
 				newLog.Warn("previous log sink close failed", slog.String("error", closeErr.Error()))
@@ -466,10 +467,12 @@ func runAgent(ctx context.Context, configPath string, port int, bind string, log
 	go up.Run(agentCtx)
 
 	rep := telemetry.New(telemetry.Deps{
-		Config:   cfgStore,
-		Registry: reg,
-		Queue:    q,
-		Updater:  up,
+		Config:      cfgStore,
+		Registry:    reg,
+		Queue:       q,
+		Updater:     up,
+		LogRing:     logRing,
+		LogFilePath: func() string { return logPath },
 		DetectPrinters: func(dCtx context.Context) []telemetry.SpoolerPrinter {
 			raw, err := server.DetectSystemPrinters(dCtx)
 			if err != nil || len(raw) == 0 {
@@ -536,20 +539,36 @@ func runAgent(ctx context.Context, configPath string, port int, bind string, log
 	return nil
 }
 
-func openAgentLogger(level slog.Level, path string) (*slog.Logger, io.Closer) {
+func openAgentLogger(level slog.Level, path string, ring *logging.RingBuffer) (*slog.Logger, io.Closer) {
+	stdoutSink := io.Writer(os.Stdout)
+	if ring != nil {
+		stdoutSink = io.MultiWriter(os.Stdout, ring)
+	}
 	if path == "" {
-		return logging.New(level, "print-agent", version.Version), nil
+		return logging.NewWithWriter(level, "print-agent", version.Version, stdoutSink), nil
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		log := logging.New(level, "print-agent", version.Version)
+		log := logging.NewWithWriter(level, "print-agent", version.Version, stdoutSink)
 		log.Error("could not create log directory; falling back to stdout",
 			slog.String("path", path),
 			slog.String("error", err.Error()),
 		)
 		return log, nil
 	}
-	log, closer, _ := logging.NewWithRotatingFile(level, "print-agent", version.Version, path)
-	return log, closer
+	fw, err := logging.NewRotatingFileWriter(path, 0)
+	if err != nil {
+		log := logging.NewWithWriter(level, "print-agent", version.Version, stdoutSink)
+		log.Error("could not open log file; falling back to stdout",
+			slog.String("path", path),
+			slog.String("error", err.Error()),
+		)
+		return log, nil
+	}
+	var sink io.Writer = fw
+	if ring != nil {
+		sink = io.MultiWriter(fw, ring)
+	}
+	return logging.NewWithWriter(level, "print-agent", version.Version, sink), fw
 }
 
 // ---------------------------------------------------------------------------

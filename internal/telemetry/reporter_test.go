@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/tomapedidos/print-agent/internal/config"
+	"github.com/tomapedidos/print-agent/internal/logging"
 	"github.com/tomapedidos/print-agent/internal/printer"
 	"github.com/tomapedidos/print-agent/internal/queue"
 	"github.com/tomapedidos/print-agent/internal/updater"
@@ -112,4 +113,69 @@ func TestSendOncePostsHeartbeatAndTriggersTargetVersion(t *testing.T) {
 	if got := up.GetStatus().TargetVersion; got != "v0.4.2" {
 		t.Errorf("Updater TargetVersion = %q, want v0.4.2", got)
 	}
+	if received.System.NumCPU <= 0 {
+		t.Errorf("expected System.NumCPU > 0, got %+v", received.System)
+	}
+}
+
+func TestRequestLogsTriggersExtendedDiagnosticsUpload(t *testing.T) {
+	var payloads []HeartbeatPayload
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var p HeartbeatPayload
+		_ = json.NewDecoder(r.Body).Decode(&p)
+		payloads = append(payloads, p)
+		w.Header().Set("Content-Type", "application/json")
+		if len(payloads) == 1 {
+			_, _ = w.Write([]byte(`{"ok":true,"request_logs":true}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer ts.Close()
+
+	cfgPath := filepath.Join(t.TempDir(), "printers.json")
+	store, _ := config.Load(cfgPath, true)
+	cfg := store.Get()
+	cfg.Telemetry = config.Telemetry{Enabled: true, EndpointURL: ts.URL, Token: "secret_tok"}
+	_ = store.Replace(cfg)
+
+	ring := logging.NewRingBuffer(50, 20)
+	_, _ = ring.Write([]byte("{\"level\":\"INFO\",\"msg\":\"agent started\"}\n{\"level\":\"ERROR\",\"msg\":\"spooler write failed\"}\n"))
+
+	rep := New(Deps{
+		Config:  store,
+		LogRing: ring,
+	})
+	if err := rep.SendOnce(context.Background()); err != nil {
+		t.Fatalf("SendOnce: %v", err)
+	}
+	if len(payloads) != 2 {
+		t.Fatalf("expected 2 heartbeats (normal + extended), got %d", len(payloads))
+	}
+	if len(payloads[0].RecentErrorLogs) != 1 {
+		t.Errorf("RecentErrorLogs = %v, want 1 error line", payloads[0].RecentErrorLogs)
+	}
+	if payloads[1].ExtendedDiagnostics == "" {
+		t.Fatalf("expected ExtendedDiagnostics on second upload")
+	}
+	if json.Valid([]byte(payloads[1].ExtendedDiagnostics)) {
+		t.Log("extended diagnostics parsed")
+	}
+	// Secret token must be masked inside ExtendedDiagnostics.
+	if filepath.Base(cfgPath) != "" && containsSubstr(payloads[1].ExtendedDiagnostics, "secret_tok") {
+		t.Errorf("ExtendedDiagnostics leaked telemetry token: %s", payloads[1].ExtendedDiagnostics)
+	}
+}
+
+func containsSubstr(s, sub string) bool {
+	return len(sub) > 0 && len(s) >= len(sub) && (s == sub || indexOf(s, sub) >= 0)
+}
+
+func indexOf(s, sub string) int {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return i
+		}
+	}
+	return -1
 }
