@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/tomapedidos/print-agent/internal/config"
+	"github.com/tomapedidos/print-agent/internal/updater"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
 )
@@ -55,6 +57,16 @@ func recoveryActions() []mgr.RecoveryAction {
 	}
 }
 
+func configureRecovery(s *mgr.Service, label string) error {
+	if err := s.SetRecoveryActions(recoveryActions(), 86400); err != nil {
+		return fmt.Errorf("set recovery actions for service %q: %w", label, err)
+	}
+	if err := s.SetRecoveryActionsOnNonCrashFailures(true); err != nil {
+		return fmt.Errorf("set non-crash recovery flag for service %q: %w", label, err)
+	}
+	return nil
+}
+
 // reconfigure updates an already-installed service in place: new binary path,
 // least-privilege account and recovery actions.
 func (m *scmManager) reconfigure(s *mgr.Service, exePath, configPath string) error {
@@ -72,10 +84,7 @@ func (m *scmManager) reconfigure(s *mgr.Service, exePath, configPath string) err
 	if err := s.UpdateConfig(cur); err != nil {
 		return fmt.Errorf("update service %q config: %w", m.label, err)
 	}
-	if err := s.SetRecoveryActions(recoveryActions(), 86400); err != nil {
-		return fmt.Errorf("set recovery actions for service %q: %w", m.label, err)
-	}
-	return nil
+	return configureRecovery(s, m.label)
 }
 
 // Install creates or reconfigures the Windows service via SCM, prepares
@@ -124,8 +133,8 @@ func (m *scmManager) Install(exePath, configPath string) error {
 	}
 	defer s.Close()
 
-	if err := s.SetRecoveryActions(recoveryActions(), 86400); err != nil {
-		return fmt.Errorf("set recovery actions for service %q: %w", m.label, err)
+	if err := configureRecovery(s, m.label); err != nil {
+		return err
 	}
 	if err := m.grantBinaryDirPermission(exePath); err != nil {
 		return err
@@ -405,6 +414,12 @@ func (s *agentService) Execute(args []string, r <-chan svc.ChangeRequest, change
 	for {
 		select {
 		case err := <-errCh:
+			if errors.Is(err, updater.ErrRestartRequired) {
+				// Exit without reporting SERVICE_STOPPED so Windows SCM always
+				// triggers the ServiceRestart recovery action, even if the service
+				// was originally installed before SetRecoveryActionsOnNonCrashFailures(true).
+				os.Exit(1)
+			}
 			changes <- svc.Status{State: svc.StopPending}
 			if err != nil {
 				return true, 1
