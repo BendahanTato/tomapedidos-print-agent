@@ -24,9 +24,20 @@ func setupTestServer(t *testing.T) (*httptest.Server, *config.Store, *queue.Queu
 	cfgPath := filepath.Join(dir, "printers.json")
 
 	cfg := config.Default()
-	cfg.Printers[0].Host = "127.0.0.1"
-	cfg.Printers[0].Port = 1
-	cfg.Printers[0].TimeoutMs = 50
+	cfg.Printers = []config.Printer{
+		{
+			ID:               "cocina",
+			Name:             "Cocina",
+			Type:             "network",
+			Host:             "127.0.0.1",
+			Port:             1,
+			TimeoutMs:        50,
+			CodePage:         "cp850",
+			CharsPerLine:     42,
+			Cut:              "partial",
+			ItemDoubleHeight: true,
+		},
+	}
 	cfg.Queue.PersistPath = ""
 
 	b, err := json.MarshalIndent(cfg, "", "  ")

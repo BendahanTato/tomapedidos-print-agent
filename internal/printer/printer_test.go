@@ -121,10 +121,18 @@ func TestNetworkPrinterWriteFailureIsAmbiguous(t *testing.T) {
 }
 
 func TestNewFromConfigPropagatesNetworkTimeout(t *testing.T) {
-	printerConfig := config.Default().Printers[0]
-	printerConfig.Host = "127.0.0.1"
-	printerConfig.Port = 1 // No live printer is needed to construct the backend.
-	printerConfig.TimeoutMs = 23
+	printerConfig := config.Printer{
+		ID:               "test-net",
+		Name:             "Test Net",
+		Type:             "network",
+		Host:             "127.0.0.1",
+		Port:             1, // No live printer is needed to construct the backend.
+		TimeoutMs:        23,
+		CodePage:         "cp850",
+		CharsPerLine:     42,
+		Cut:              "partial",
+		ItemDoubleHeight: true,
+	}
 
 	pr, _, err := NewFromConfig(context.Background(), printerConfig)
 	if err != nil {

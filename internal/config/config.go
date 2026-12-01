@@ -112,20 +112,7 @@ func Default() Config {
 			ID:       "tenant_default",
 			BranchID: "branch_default",
 		},
-		Printers: []Printer{
-			{
-				ID:               "cocina",
-				Name:             "Cocina",
-				Type:             "network",
-				Host:             "192.168.1.30",
-				Port:             9100,
-				TimeoutMs:        5000,
-				CodePage:         "cp850",
-				CharsPerLine:     42,
-				Cut:              "partial",
-				ItemDoubleHeight: true,
-			},
-		},
+		Printers: []Printer{},
 		Queue: Queue{
 			MaxRetries:     3,
 			RetryBackoffMs: []int{1000, 3000, 10000},
@@ -274,9 +261,6 @@ func (c *Config) Validate() error {
 	}
 	if c.Bind == "" {
 		return errors.New("bind is required")
-	}
-	if len(c.Printers) == 0 {
-		return errors.New("at least one printer is required")
 	}
 	seen := make(map[string]struct{}, len(c.Printers))
 	for i := range c.Printers {

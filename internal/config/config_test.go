@@ -8,6 +8,21 @@ import (
 	"testing"
 )
 
+func samplePrinter() Printer {
+	return Printer{
+		ID:               "cocina",
+		Name:             "Cocina",
+		Type:             "network",
+		Host:             "192.168.1.30",
+		Port:             9100,
+		TimeoutMs:        5000,
+		CodePage:         "cp850",
+		CharsPerLine:     42,
+		Cut:              "partial",
+		ItemDoubleHeight: true,
+	}
+}
+
 func TestLoadMissingCreatesDefault(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "nested", "printers.json")
@@ -19,8 +34,8 @@ func TestLoadMissingCreatesDefault(t *testing.T) {
 		t.Errorf("Path = %q, want %q", store.Path(), path)
 	}
 	cfg := store.Get()
-	if len(cfg.Printers) == 0 {
-		t.Errorf("expected default to seed at least one printer")
+	if len(cfg.Printers) != 0 {
+		t.Errorf("expected default to start with 0 printers, got %d", len(cfg.Printers))
 	}
 	if cfg.Port != 4510 {
 		t.Errorf("default port = %d, want 4510", cfg.Port)
@@ -69,7 +84,7 @@ func TestLoadMissingNoCreate(t *testing.T) {
 
 func TestValidateRejectsDuplicateID(t *testing.T) {
 	cfg := Default()
-	cfg.Printers = append(cfg.Printers, cfg.Printers[0])
+	cfg.Printers = []Printer{samplePrinter(), samplePrinter()}
 	if err := cfg.Validate(); err == nil {
 		t.Errorf("expected duplicate id error")
 	}
@@ -77,8 +92,10 @@ func TestValidateRejectsDuplicateID(t *testing.T) {
 
 func TestValidateNetworkRequiresHostPort(t *testing.T) {
 	cfg := Default()
-	cfg.Printers[0].Type = "network"
-	cfg.Printers[0].Host = ""
+	p := samplePrinter()
+	p.Type = "network"
+	p.Host = ""
+	cfg.Printers = []Printer{p}
 	if err := cfg.Validate(); err == nil {
 		t.Errorf("expected missing host error")
 	}
@@ -86,8 +103,10 @@ func TestValidateNetworkRequiresHostPort(t *testing.T) {
 
 func TestValidateUSBRequiresSystemName(t *testing.T) {
 	cfg := Default()
-	cfg.Printers[0].Type = "usb"
-	cfg.Printers[0].SystemName = ""
+	p := samplePrinter()
+	p.Type = "usb"
+	p.SystemName = ""
+	cfg.Printers = []Printer{p}
 	if err := cfg.Validate(); err == nil {
 		t.Errorf("expected missing system_name error")
 	}
@@ -95,7 +114,9 @@ func TestValidateUSBRequiresSystemName(t *testing.T) {
 
 func TestValidateUnknownType(t *testing.T) {
 	cfg := Default()
-	cfg.Printers[0].Type = "bluetooth"
+	p := samplePrinter()
+	p.Type = "bluetooth"
+	cfg.Printers = []Printer{p}
 	if err := cfg.Validate(); err == nil {
 		t.Errorf("expected unknown type error")
 	}
@@ -103,6 +124,7 @@ func TestValidateUnknownType(t *testing.T) {
 
 func TestPrinterTimeoutDefaultAndValidation(t *testing.T) {
 	cfg := Default()
+	cfg.Printers = []Printer{samplePrinter()}
 	if got, want := cfg.Printers[0].TimeoutMs, 5000; got != want {
 		t.Errorf("default printer timeout_ms = %d, want %d", got, want)
 	}
@@ -120,7 +142,9 @@ func TestReloadReadsFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "p.json")
 	cfg := Default()
-	cfg.Printers[0].ID = "alpha"
+	p := samplePrinter()
+	p.ID = "alpha"
+	cfg.Printers = []Printer{p}
 	if err := writeJSON(path, cfg); err != nil {
 		t.Fatalf("write: %v", err)
 	}
@@ -151,7 +175,9 @@ func TestReplacePersists(t *testing.T) {
 		t.Fatalf("Load: %v", err)
 	}
 	cfg := store.Get()
-	cfg.Printers[0].ID = "renamed"
+	p := samplePrinter()
+	p.ID = "renamed"
+	cfg.Printers = []Printer{p}
 	if err := store.Replace(cfg); err != nil {
 		t.Fatalf("Replace: %v", err)
 	}
