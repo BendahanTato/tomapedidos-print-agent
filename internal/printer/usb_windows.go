@@ -4,11 +4,15 @@ package printer
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
+	"unicode/utf8"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/text/encoding/charmap"
 )
 
 var (
@@ -147,6 +151,11 @@ func (p *USBPrinter) doWrite(payload []byte) error {
 		uintptr(unsafe.Pointer(&di)),
 	)
 	if ret == 0 {
+		// Windows v4 / XPS class drivers (e.g. Epson ESC/P-R V4 Class Driver)
+		// reject RAW/TEXT with ERROR_INVALID_DATATYPE (1804). Fall back to GDI.
+		if isInvalidDatatypeErr(callErr) {
+			return p.fallbackToGDI(payload)
+		}
 		return fmt.Errorf("StartDocPrinter(%s): %w", p.systemName, callErr)
 	}
 	defer procEndDocPrinter.Call(uintptr(handle))
@@ -185,6 +194,31 @@ func (p *USBPrinter) doWrite(payload []byte) error {
 
 // Close is a no-op — handle is closed per-Write.
 func (p *USBPrinter) Close() error { return nil }
+
+func isInvalidDatatypeErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	const errInvalidDatatype = windows.Errno(1804)
+	if errors.Is(err, errInvalidDatatype) {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "specified datatype is invalid")
+}
+
+func (p *USBPrinter) fallbackToGDI(payload []byte) error {
+	textPayload := payload
+	if !utf8.Valid(payload) {
+		if decoded, err := charmap.Windows1252.NewDecoder().Bytes(payload); err == nil {
+			textPayload = decoded
+		}
+	}
+	gdi, err := NewGDI(p.id, p.systemName)
+	if err != nil {
+		return err
+	}
+	return gdi.Write(context.Background(), textPayload)
+}
 
 // MakeAndModel queries the Windows spooler for the printer's driver name
 // using GetPrinterW (PRINTER_INFO_2). The driver name contains the make

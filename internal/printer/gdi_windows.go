@@ -29,6 +29,7 @@ var (
 )
 
 const (
+	LOGPIXELSX     = 88
 	LOGPIXELSY     = 90
 	PHYSICALWIDTH  = 110
 	PHYSICALHEIGHT = 111
@@ -158,8 +159,11 @@ func (p *GDIPrinter) Write(_ context.Context, b []byte) error {
 		return fmt.Errorf("StartPage(%s): %w", p.systemName, callErr)
 	}
 
+	dpiX, _, _ := procGetDeviceCaps.Call(hdc, LOGPIXELSX)
 	dpiY, _, _ := procGetDeviceCaps.Call(hdc, LOGPIXELSY)
 	pageHeight, _, _ := procGetDeviceCaps.Call(hdc, PHYSICALHEIGHT)
+	marginX := int(dpiX) / 4 // ~6mm safe left margin for physical inkjet/laser printers
+	marginY := int(dpiY) / 4 // ~6mm safe top margin
 
 	// Use a 10pt monospace font.
 	pointSize := 10
@@ -186,16 +190,16 @@ func (p *GDIPrinter) Write(_ context.Context, b []byte) error {
 	}
 
 	lines := bytes.Split(b, []byte("\n"))
-	y := 0
+	y := marginY
 
 	for _, line := range lines {
 		// Strip carriage returns just in case.
 		line = bytes.TrimRight(line, "\r")
-		
-		if y+lineSpacing > int(pageHeight) {
+
+		if y+lineSpacing > int(pageHeight)-marginY {
 			procEndPage.Call(hdc)
 			procStartPage.Call(hdc)
-			y = 0
+			y = marginY
 		}
 
 		if len(line) > 0 {
@@ -203,7 +207,7 @@ func (p *GDIPrinter) Write(_ context.Context, b []byte) error {
 			if err == nil && len(u16) > 0 {
 				procTextOutW.Call(
 					hdc,
-					0, // x
+					uintptr(marginX),
 					uintptr(y),
 					uintptr(unsafe.Pointer(&u16[0])),
 					uintptr(len(u16)-1), // length without null terminator

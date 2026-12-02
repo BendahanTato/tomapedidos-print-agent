@@ -42,6 +42,17 @@ func DetectType(makeAndModel string) string {
 		}
 	}
 
-	// Default to office (plain text) — safer for laser/inkjet
+	// Windows v4 / XPS / virtual / host-based inkjet drivers reject RAW/TEXT
+	// datatypes in StartDocPrinterW and require GDI (usb-gdi).
+	gdiDrivers := []string{
+		"v4", "class driver", "esc/p-r", "print to pdf", "xps document writer", "onenote", "fax",
+	}
+	for _, kw := range gdiDrivers {
+		if strings.Contains(m, kw) {
+			return "usb-gdi"
+		}
+	}
+
+	// Default to office (plain text) — safer for legacy laser/dot-matrix
 	return "usb-office"
 }

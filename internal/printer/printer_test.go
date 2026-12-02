@@ -160,6 +160,8 @@ func TestDetectType(t *testing.T) {
 		{"Epson TM-T20III", "usb"},
 		{"HP LaserJet Pro M404n", "usb-office"},
 		{"Brother HL-L2360D series", "usb-office"},
+		{"Epson ESC/P-R V4 Class Driver", "usb-gdi"},
+		{"Microsoft Print To PDF", "usb-gdi"},
 	}
 
 	for _, tt := range tests {
