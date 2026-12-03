@@ -41,12 +41,11 @@ func (p *USBPrinter) ID() string { return p.id }
 // SetTimeout adjusts the per-call deadline. Intended for tests.
 func (p *USBPrinter) SetTimeout(d time.Duration) { p.timeout = d }
 
-// Open checks that the printer exists in the CUPS spooler. The
-// underlying `lp` command also does this implicitly on Write, but
-// Open runs early so the agent can mark the printer as offline at
-// boot instead of failing the first print.
+// Open checks that the printer exists in the CUPS spooler and is ready.
+// Open runs early so the agent can mark the printer as offline at boot
+// instead of failing the first print.
 func (p *USBPrinter) Open(ctx context.Context) error {
-	return p.lpstat(ctx)
+	return p.checkStatus(ctx)
 }
 
 // Write sends payload to the OS spooler and waits for CUPS to finish
@@ -108,10 +107,73 @@ func (p *USBPrinter) Close() error { return nil }
 // SetType is a no-op on Unix — both thermal and office use `lp -o raw`.
 func (p *USBPrinter) SetType(string) {}
 
-// Ping checks whether the print queue is reachable by asking CUPS.
-// It does not query the hardware status of the printer itself.
+// Ping checks whether the print queue is reachable and ready in CUPS.
 func (p *USBPrinter) Ping(ctx context.Context) error {
-	return p.lpstat(ctx)
+	return p.checkStatus(ctx)
+}
+
+func (p *USBPrinter) checkStatus(ctx context.Context) error {
+	if err := p.lpstat(ctx); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, p.timeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "lpoptions", "-p", p.systemName)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		// lpstat already confirmed the queue exists; fall back if lpoptions fails.
+		return nil
+	}
+	if err := parseCUPSPrinterStatus(string(out)); err != nil {
+		return fmt.Errorf("printer %s: %w", p.systemName, err)
+	}
+	return nil
+}
+
+// parseCUPSPrinterStatus inspects key=value tokens from `lpoptions -p` and
+// returns an error when CUPS reports the printer as offline, stopped, or
+// not accepting jobs.
+func parseCUPSPrinterStatus(out string) error {
+	if state := extractCUPSOption(out, "printer-state"); state == "5" {
+		return fmt.Errorf("stopped (printer-state=5)")
+	}
+	if accepting := extractCUPSOption(out, "printer-is-accepting-jobs"); accepting == "false" {
+		return fmt.Errorf("not accepting jobs")
+	}
+	if reasons := extractCUPSOption(out, "printer-state-reasons"); reasons != "" {
+		for _, r := range strings.Split(reasons, ",") {
+			switch strings.TrimSpace(r) {
+			case "offline-report", "offline":
+				return fmt.Errorf("offline (%s)", strings.TrimSpace(r))
+			case "paused":
+				return fmt.Errorf("paused")
+			case "shutdown":
+				return fmt.Errorf("shut down")
+			}
+		}
+	}
+	return nil
+}
+
+func extractCUPSOption(out, key string) string {
+	prefix := key + "="
+	idx := strings.Index(out, prefix)
+	if idx < 0 {
+		return ""
+	}
+	rest := out[idx+len(prefix):]
+	if strings.HasPrefix(rest, "'") {
+		rest = rest[1:]
+		if end := strings.IndexByte(rest, '\''); end >= 0 {
+			return rest[:end]
+		}
+		return rest
+	}
+	if end := strings.IndexAny(rest, " \t\r\n"); end >= 0 {
+		return rest[:end]
+	}
+	return strings.TrimSpace(rest)
 }
 
 func (p *USBPrinter) lpstat(ctx context.Context) error {

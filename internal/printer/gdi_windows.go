@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -88,33 +89,18 @@ func (p *GDIPrinter) ID() string {
 }
 
 func (p *GDIPrinter) Status() (Status, string) {
+	if err := checkWindowsPrinterStatus(p.systemName); err != nil {
+		return StatusOffline, err.Error()
+	}
 	return StatusOnline, ""
 }
 
-func (p *GDIPrinter) Ping(_ context.Context) error {
-	return checkSpoolerPrinter(p.systemName)
+func (p *GDIPrinter) Ping(ctx context.Context) error {
+	return checkWindowsPrinterStatusWithTimeout(ctx, p.systemName, 10*time.Second)
 }
 
-func (p *GDIPrinter) Open(_ context.Context) error {
-	return checkSpoolerPrinter(p.systemName)
-}
-
-func checkSpoolerPrinter(systemName string) error {
-	name, err := windows.UTF16PtrFromString(systemName)
-	if err != nil {
-		return fmt.Errorf("invalid printer name %q: %w", systemName, err)
-	}
-	var handle windows.Handle
-	ret, _, callErr := procOpenPrinter.Call(
-		uintptr(unsafe.Pointer(name)),
-		uintptr(unsafe.Pointer(&handle)),
-		0,
-	)
-	if ret == 0 {
-		return fmt.Errorf("printer %q not found in spooler: %w", systemName, callErr)
-	}
-	procClosePrinter.Call(uintptr(handle))
-	return nil
+func (p *GDIPrinter) Open(ctx context.Context) error {
+	return checkWindowsPrinterStatusWithTimeout(ctx, p.systemName, 10*time.Second)
 }
 
 func (p *GDIPrinter) Close() error {

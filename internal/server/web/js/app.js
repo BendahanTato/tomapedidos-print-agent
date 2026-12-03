@@ -149,6 +149,27 @@
     }
     renderDashboard();
   }
+  function formatPrinterError(err) {
+    if (!err) return '';
+    var e = err.toLowerCase();
+    if (e.indexOf('dial tcp') !== -1 || e.indexOf('host is down') !== -1 || e.indexOf('connection refused') !== -1 || e.indexOf('i/o timeout') !== -1 || e.indexOf('no route to host') !== -1) {
+      return 'No responde en la red';
+    }
+    if (e.indexOf('work offline') !== -1 || e.indexOf('offline') !== -1) {
+      return 'Impresora sin conexión';
+    }
+    if (e.indexOf('paused') !== -1 || e.indexOf('stopped') !== -1) {
+      return 'Impresora en pausa o detenida';
+    }
+    if (e.indexOf('not accepting jobs') !== -1) {
+      return 'No acepta trabajos';
+    }
+    if (e.indexOf('not found') !== -1 || e.indexOf('does not exist') !== -1) {
+      return 'Impresora no encontrada en el sistema';
+    }
+    return err.slice(0, 100);
+  }
+
   function renderDashboard() {
     var v = $('#view-dashboard');
     var h = healthData;
@@ -161,7 +182,8 @@
       var s = p.status || 'offline';
       var cls = s === 'online' ? 'green' : s === 'error' ? 'amber' : 'red';
       var lp = p.last_print_at && p.last_print_at !== '0001-01-01T00:00:00Z' ? new Date(p.last_print_at).toLocaleTimeString() : '—';
-      return '<div class="card"><div class="flex-between"><div><span class="status-dot ' + s + '"></span><strong>' + esc(p.name || p.id) + '</strong> <span class="text-muted">(' + esc(p.type) + ')</span></div><span class="badge badge-' + cls + '">' + esc(s) + '</span></div><div class="mt-2"><span class="text-muted">Cola: </span>' + (p.queue_depth || 0) + '<span class="text-muted" style="margin-left:1rem">Último print: </span>' + lp + '</div>' + (p.last_error ? '<div class="mt-2 text-muted" style="color:#dc2626">' + esc(p.last_error.slice(0,120)) + '</div>' : '') + '</div>';
+      var errBox = p.last_error ? '<div class="card-error" title="' + esc(p.last_error) + '">' + esc(formatPrinterError(p.last_error)) + '</div>' : '';
+      return '<div class="card"><div class="flex-between"><div><span class="status-dot ' + s + '"></span><strong>' + esc(p.name || p.id) + '</strong> <span class="text-muted">(' + esc(p.type) + ')</span></div><span class="badge badge-' + cls + '">' + esc(s) + '</span></div><div class="mt-2"><span class="text-muted">Cola: </span>' + (p.queue_depth || 0) + '<span class="text-muted" style="margin-left:1rem">Último print: </span>' + lp + '</div>' + errBox + '</div>';
     }).join('') + '</div>';
 
     v.innerHTML += '<p class="text-muted mt-2">Uptime: ' + Math.floor((h.uptime_sec || 0) / 60) + 'm · Tenant: ' + esc((h.tenant && h.tenant.id) || '?') + '/' + esc((h.tenant && h.tenant.branch_id) || '?') + '</p>';

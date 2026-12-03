@@ -277,30 +277,37 @@ func (p *USBPrinter) MakeAndModel(ctx context.Context) string {
 	return windows.UTF16PtrToString(pi2.pDriverName)
 }
 
-// Ping checks whether the printer is registered in the Windows spooler.
+// Ping checks whether the printer is registered and online in the Windows spooler.
 func (p *USBPrinter) Ping(ctx context.Context) error {
-	return p.checkExists(ctx)
+	return checkWindowsPrinterStatusWithTimeout(ctx, p.systemName, p.timeout)
 }
 
 func (p *USBPrinter) checkExists(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, p.timeout)
+	return checkWindowsPrinterStatusWithTimeout(ctx, p.systemName, p.timeout)
+}
+
+func checkWindowsPrinterStatusWithTimeout(ctx context.Context, systemName string, timeout time.Duration) error {
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	errc := make(chan error, 1)
 	go func() {
-		errc <- p.doCheckExists()
+		errc <- checkWindowsPrinterStatus(systemName)
 	}()
 
 	select {
 	case <-ctx.Done():
-		return fmt.Errorf("printer %q ping timeout: %w", p.systemName, ctx.Err())
+		return fmt.Errorf("printer %q ping timeout: %w", systemName, ctx.Err())
 	case err := <-errc:
 		return err
 	}
 }
 
-func (p *USBPrinter) doCheckExists() error {
-	name, err := windows.UTF16PtrFromString(p.systemName)
+func checkWindowsPrinterStatus(systemName string) error {
+	name, err := windows.UTF16PtrFromString(systemName)
 	if err != nil {
 		return fmt.Errorf("invalid printer name: %w", err)
 	}
@@ -312,8 +319,68 @@ func (p *USBPrinter) doCheckExists() error {
 		0,
 	)
 	if ret == 0 {
-		return fmt.Errorf("printer %q not found: %w", p.systemName, callErr)
+		return fmt.Errorf("printer %q not found: %w", systemName, callErr)
 	}
-	procClosePrinter.Call(uintptr(handle))
+	defer procClosePrinter.Call(uintptr(handle))
+
+	var needed uint32
+	procGetPrinterW.Call(
+		uintptr(handle),
+		2, // PRINTER_INFO_2 level
+		0,
+		0,
+		uintptr(unsafe.Pointer(&needed)),
+	)
+	if needed == 0 {
+		return nil
+	}
+
+	buf := make([]byte, needed)
+	ret, _, _ = procGetPrinterW.Call(
+		uintptr(handle),
+		2, // PRINTER_INFO_2 level
+		uintptr(unsafe.Pointer(&buf[0])),
+		uintptr(needed),
+		uintptr(unsafe.Pointer(&needed)),
+	)
+	if ret == 0 || len(buf) < int(unsafe.Sizeof(printerInfo2{})) {
+		return nil
+	}
+
+	pi2 := (*printerInfo2)(unsafe.Pointer(&buf[0]))
+	if err := evalWindowsPrinterStatus(pi2.Attributes, pi2.Status); err != nil {
+		return fmt.Errorf("printer %q: %w", systemName, err)
+	}
+	return nil
+}
+
+func evalWindowsPrinterStatus(attributes, status uint32) error {
+	const (
+		printerAttributeWorkOffline = 0x00000400
+
+		printerStatusPaused        = 0x00000001
+		printerStatusError         = 0x00000002
+		printerStatusOffline       = 0x00000080
+		printerStatusNotAvailable  = 0x00001000
+		printerStatusServerUnknown = 0x00800000
+	)
+	if attributes&printerAttributeWorkOffline != 0 {
+		return fmt.Errorf("work offline")
+	}
+	if status&printerStatusOffline != 0 {
+		return fmt.Errorf("offline")
+	}
+	if status&printerStatusNotAvailable != 0 {
+		return fmt.Errorf("not available")
+	}
+	if status&printerStatusPaused != 0 {
+		return fmt.Errorf("paused")
+	}
+	if status&printerStatusError != 0 {
+		return fmt.Errorf("error state")
+	}
+	if status&printerStatusServerUnknown != 0 {
+		return fmt.Errorf("server unknown")
+	}
 	return nil
 }
