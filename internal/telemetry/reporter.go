@@ -57,6 +57,8 @@ type HeartbeatPayload struct {
 	LogTail             string           `json:"log_tail,omitempty"`
 	ExtendedDiagnostics string           `json:"extended_diagnostics,omitempty"`
 	Updater             updater.Status   `json:"updater"`
+	// Idle marks a tiny keep-alive ping sent while the server has paused monitoring.
+	Idle bool `json:"idle,omitempty"`
 }
 
 // SpoolerPrinter represents an OS-level printer visible in Windows Spooler / CUPS.
@@ -97,7 +99,14 @@ type HeartbeatResponse struct {
 	OK            bool   `json:"ok"`
 	TargetVersion string `json:"target_version,omitempty"`
 	RequestLogs   bool   `json:"request_logs,omitempty"`
+	// Monitoring=false means the super-admin paused full heartbeats: only send idle pings.
+	Monitoring *bool `json:"monitoring,omitempty"`
+	// Refresh=true asks for an immediate full heartbeat.
+	Refresh         bool `json:"refresh,omitempty"`
+	IdleIntervalSec int  `json:"idle_interval_sec,omitempty"`
 }
+
+const defaultIdleInterval = 120 * time.Second
 
 // Deps holds the runtime dependencies read by the Reporter.
 type Deps struct {
@@ -118,8 +127,10 @@ type Reporter struct {
 	deps     Deps
 	hostname string
 
-	mu     sync.Mutex
-	status Status
+	mu           sync.Mutex
+	status       Status
+	paused       bool
+	idleInterval time.Duration
 }
 
 // New creates a Reporter.
@@ -166,7 +177,7 @@ func (r *Reporter) Run(ctx context.Context) {
 			return
 		case <-initTimer.C:
 			if r.isEnabled() {
-				_ = r.SendOnce(ctx)
+				r.tick(ctx)
 				lastSent = time.Now()
 			}
 		case <-ticker.C:
@@ -177,10 +188,26 @@ func (r *Reporter) Run(ctx context.Context) {
 			if time.Since(lastSent) < interval {
 				continue
 			}
-			_ = r.SendOnce(ctx)
+			r.tick(ctx)
 			lastSent = time.Now()
 		}
 	}
+}
+
+// tick sends a full heartbeat, or only a tiny idle ping while the server has
+// paused monitoring for this agent.
+func (r *Reporter) tick(ctx context.Context) {
+	if r.isPaused() {
+		_ = r.doSend(ctx, false, true)
+		return
+	}
+	_ = r.SendOnce(ctx)
+}
+
+func (r *Reporter) isPaused() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.paused
 }
 
 // SendOnce builds and sends a single heartbeat immediately. Returns an error
@@ -190,6 +217,10 @@ func (r *Reporter) SendOnce(ctx context.Context) error {
 }
 
 func (r *Reporter) send(ctx context.Context, includeExtended bool) error {
+	return r.doSend(ctx, includeExtended, false)
+}
+
+func (r *Reporter) doSend(ctx context.Context, includeExtended, idle bool) error {
 	if r.deps.Config == nil {
 		return fmt.Errorf("config store unavailable")
 	}
@@ -199,7 +230,18 @@ func (r *Reporter) send(ctx context.Context, includeExtended bool) error {
 		return fmt.Errorf("telemetry.endpoint_url is empty")
 	}
 
-	payload := r.buildPayload(cfg, includeExtended)
+	var payload HeartbeatPayload
+	if idle {
+		payload = HeartbeatPayload{
+			Hostname: r.hostname,
+			Version:  version.Version,
+			SentAt:   time.Now().UTC(),
+			Tenant:   cfg.Tenant,
+			Idle:     true,
+		}
+	} else {
+		payload = r.buildPayload(cfg, includeExtended)
+	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -243,12 +285,29 @@ func (r *Reporter) send(ctx context.Context, includeExtended bool) error {
 		if hbResp.TargetVersion != "" && cfg.AutoUpdate.Enabled && r.deps.Updater != nil {
 			r.deps.Updater.TriggerTargetVersion(hbResp.TargetVersion)
 		}
+		r.applyControl(hbResp)
 		if hbResp.RequestLogs && !includeExtended {
 			// Upload full extended diagnostics once in a follow-up request.
 			_ = r.send(ctx, true)
+		} else if hbResp.Refresh && idle {
+			// Super-admin asked for fresh data: send the full heartbeat now.
+			_ = r.send(ctx, false)
 		}
 	}
 	return nil
+}
+
+// applyControl records the pause/idle-interval hints returned by the server.
+// Old servers omit them, which keeps the previous always-on behaviour.
+func (r *Reporter) applyControl(resp HeartbeatResponse) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if resp.Monitoring != nil {
+		r.paused = !*resp.Monitoring
+	}
+	if resp.IdleIntervalSec > 0 {
+		r.idleInterval = time.Duration(resp.IdleIntervalSec) * time.Second
+	}
 }
 
 func (r *Reporter) buildPayload(cfg config.Config, includeExtended bool) HeartbeatPayload {
@@ -424,6 +483,15 @@ func (r *Reporter) isEnabled() bool {
 }
 
 func (r *Reporter) interval() time.Duration {
+	r.mu.Lock()
+	paused, idle := r.paused, r.idleInterval
+	r.mu.Unlock()
+	if paused {
+		if idle <= 0 {
+			idle = defaultIdleInterval
+		}
+		return idle
+	}
 	sec := 60
 	if r.deps.Config != nil && r.deps.Config.Get().Telemetry.IntervalSec > 0 {
 		sec = r.deps.Config.Get().Telemetry.IntervalSec
