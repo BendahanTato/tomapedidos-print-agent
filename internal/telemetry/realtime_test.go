@@ -397,7 +397,7 @@ func TestRealtimeJoinPayloadIsPrivateChannel(t *testing.T) {
 	}
 }
 
-func TestRealtimeBootstrapNormalizesBranchDefault(t *testing.T) {
+func TestRealtimeBootstrapSendsRawBranchID(t *testing.T) {
 	var gotBody atomic.Value
 	ready := make(chan struct{})
 
@@ -418,12 +418,15 @@ func TestRealtimeBootstrapNormalizesBranchDefault(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	// The agent token is HMAC-bound to the branch the agent was configured with,
+	// so the raw branch id must be sent. The server normalizes "branch_default"
+	// on its side; normalizing here would break the token verification (401).
 	cases := []struct {
 		name       string
 		configured string
 		want       string
 	}{
-		{name: "placeholder becomes empty", configured: "branch_default", want: ""},
+		{name: "placeholder sent verbatim", configured: "branch_default", want: "branch_default"},
 		{name: "empty stays empty", configured: "", want: ""},
 		{name: "real branch preserved", configured: "branch_1", want: "branch_1"},
 	}

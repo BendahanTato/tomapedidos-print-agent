@@ -172,9 +172,12 @@ func (r *Reporter) runRealtime(ctx context.Context) {
 // The SaaS stores an agent's branch as NULL when the agent reports the
 // "branch_default" placeholder (it means "no specific branch"), and it
 // publishes/receives presence on the channel "print-agent:<tenant>:".
-// Sending the placeholder verbatim would make the agent subscribe to
-// "print-agent:<tenant>:branch_default" while the server publishes to
-// "print-agent:<tenant>:", so commands would never arrive.
+// This is used for the reported branch in the presence payload, which mirrors
+// what the server persists.
+//
+// It must NOT be applied to the bootstrap request body: the agent token is
+// HMAC-bound to the branch the agent was configured with, so the server
+// verifies it against the raw branch id. The server normalizes it on its side.
 func normalizeBranchID(branchID string) string {
 	trimmed := strings.TrimSpace(branchID)
 	if trimmed == "" || strings.EqualFold(trimmed, "branch_default") {
@@ -187,10 +190,7 @@ func (r *Reporter) fetchRealtimeBootstrap(ctx context.Context, endpoint string, 
 	reqBody, err := json.Marshal(realtimeBootstrapRequest{
 		Hostname: r.hostname,
 		Version:  version.Version,
-		Tenant: config.Tenant{
-			ID:       cfg.Tenant.ID,
-			BranchID: normalizeBranchID(cfg.Tenant.BranchID),
-		},
+		Tenant:   cfg.Tenant,
 	})
 	if err != nil {
 		return nil, err
