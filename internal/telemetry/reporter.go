@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/tomapedidos/print-agent/internal/config"
 	"github.com/tomapedidos/print-agent/internal/logging"
 	"github.com/tomapedidos/print-agent/internal/printer"
@@ -30,11 +31,14 @@ import (
 
 // Status summarizes the state of outbound remote monitoring for /health, doctor, and the UI.
 type Status struct {
-	Enabled        bool      `json:"enabled"`
-	EndpointURL    string    `json:"endpoint_url,omitempty"`
-	LastSentAt     time.Time `json:"last_sent_at,omitempty"`
-	LastStatusCode int       `json:"last_status_code,omitempty"`
-	LastError      string    `json:"last_error,omitempty"`
+	Enabled           bool      `json:"enabled"`
+	EndpointURL       string    `json:"endpoint_url,omitempty"`
+	LastSentAt        time.Time `json:"last_sent_at,omitempty"`
+	LastStatusCode    int       `json:"last_status_code,omitempty"`
+	LastError         string    `json:"last_error,omitempty"`
+	RealtimeConnected bool      `json:"realtime_connected,omitempty"`
+	RealtimeChannel   string    `json:"realtime_channel,omitempty"`
+	RealtimeError     string    `json:"realtime_error,omitempty"`
 }
 
 // HeartbeatPayload is the JSON body POSTed to Telemetry.EndpointURL.
@@ -110,16 +114,18 @@ const defaultIdleInterval = 120 * time.Second
 
 // Deps holds the runtime dependencies read by the Reporter.
 type Deps struct {
-	Config         *config.Store
-	Registry       *printer.Registry
-	Queue          *queue.Queue
-	Updater        *updater.Updater
-	LogRing        *logging.RingBuffer
-	LogFilePath    func() string
-	DetectPrinters func(ctx context.Context) []SpoolerPrinter
-	StartedAt      time.Time
-	Log            *slog.Logger
-	HTTPClient     *http.Client
+	Config            *config.Store
+	Registry          *printer.Registry
+	Queue             *queue.Queue
+	Updater           *updater.Updater
+	LogRing           *logging.RingBuffer
+	LogFilePath       func() string
+	DetectPrinters    func(ctx context.Context) []SpoolerPrinter
+	StartedAt         time.Time
+	Log               *slog.Logger
+	HTTPClient        *http.Client
+	WSDialer          *websocket.Dialer
+	RealtimeHeartbeat time.Duration
 }
 
 // Reporter periodically pushes HeartbeatPayload over HTTPS.
@@ -127,10 +133,13 @@ type Reporter struct {
 	deps     Deps
 	hostname string
 
-	mu           sync.Mutex
-	status       Status
-	paused       bool
-	idleInterval time.Duration
+	mu                sync.Mutex
+	status            Status
+	paused            bool
+	idleInterval      time.Duration
+	realtimeConnected bool
+	realtimeChannel   string
+	realtimeError     string
 }
 
 // New creates a Reporter.
@@ -153,6 +162,9 @@ func (r *Reporter) GetStatus() Status {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	st := r.status
+	st.RealtimeConnected = r.realtimeConnected
+	st.RealtimeChannel = r.realtimeChannel
+	st.RealtimeError = r.realtimeError
 	if r.deps.Config != nil {
 		tcfg := r.deps.Config.Get().Telemetry
 		st.Enabled = tcfg.Enabled
@@ -161,8 +173,26 @@ func (r *Reporter) GetStatus() Status {
 	return st
 }
 
+func (r *Reporter) setRealtimeState(connected bool, channel, errMsg string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.realtimeConnected = connected
+	r.realtimeChannel = channel
+	r.realtimeError = errMsg
+}
+
+func (r *Reporter) isRealtimeConnected() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.realtimeConnected
+}
+
 // Run loops until ctx is cancelled, pushing heartbeats whenever telemetry is enabled.
+// When a Supabase Realtime channel is connected, periodic HTTP polling is suspended
+// and heartbeats are sent on demand (e.g. via Realtime "refresh" / "request_logs").
 func (r *Reporter) Run(ctx context.Context) {
+	go r.runRealtime(ctx)
+
 	// Initial push shortly after boot so newly started agents appear online quickly.
 	initTimer := time.NewTimer(3 * time.Second)
 	defer initTimer.Stop()
@@ -181,7 +211,7 @@ func (r *Reporter) Run(ctx context.Context) {
 				lastSent = time.Now()
 			}
 		case <-ticker.C:
-			if !r.isEnabled() {
+			if !r.isEnabled() || r.isRealtimeConnected() {
 				continue
 			}
 			interval := r.interval()

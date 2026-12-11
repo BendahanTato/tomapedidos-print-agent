@@ -68,10 +68,11 @@ type Panel struct {
 // agent liveness, printer status, and failed jobs remotely without opening
 // inbound ports or tunnels.
 type Telemetry struct {
-	Enabled     bool   `json:"enabled"`
-	EndpointURL string `json:"endpoint_url,omitempty"`
-	Token       string `json:"token,omitempty"`
-	IntervalSec int    `json:"interval_sec,omitempty"`
+	Enabled             bool   `json:"enabled"`
+	EndpointURL         string `json:"endpoint_url,omitempty"`
+	RealtimeEndpointURL string `json:"realtime_endpoint_url,omitempty"`
+	Token               string `json:"token,omitempty"`
+	IntervalSec         int    `json:"interval_sec,omitempty"`
 }
 
 // AutoUpdate configures pull-based remote updates from GitHub Releases,
@@ -315,6 +316,11 @@ func (c *Config) Validate() error {
 		}
 		if !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://") {
 			return errors.New("telemetry.endpoint_url must start with https:// or http://")
+		}
+		if ru := strings.TrimSpace(c.Telemetry.RealtimeEndpointURL); ru != "" {
+			if !strings.HasPrefix(ru, "https://") && !strings.HasPrefix(ru, "http://") {
+				return errors.New("telemetry.realtime_endpoint_url must start with https:// or http://")
+			}
 		}
 	}
 	if c.AutoUpdate.CheckIntervalMin < 0 {
