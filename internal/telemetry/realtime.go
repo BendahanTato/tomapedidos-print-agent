@@ -167,11 +167,30 @@ func (r *Reporter) runRealtime(ctx context.Context) {
 	}
 }
 
+// normalizeBranchID maps the "branch_default" placeholder to an empty branch.
+//
+// The SaaS stores an agent's branch as NULL when the agent reports the
+// "branch_default" placeholder (it means "no specific branch"), and it
+// publishes/receives presence on the channel "print-agent:<tenant>:".
+// Sending the placeholder verbatim would make the agent subscribe to
+// "print-agent:<tenant>:branch_default" while the server publishes to
+// "print-agent:<tenant>:", so commands would never arrive.
+func normalizeBranchID(branchID string) string {
+	trimmed := strings.TrimSpace(branchID)
+	if trimmed == "" || strings.EqualFold(trimmed, "branch_default") {
+		return ""
+	}
+	return trimmed
+}
+
 func (r *Reporter) fetchRealtimeBootstrap(ctx context.Context, endpoint string, cfg config.Config) (*RealtimeBootstrap, error) {
 	reqBody, err := json.Marshal(realtimeBootstrapRequest{
 		Hostname: r.hostname,
 		Version:  version.Version,
-		Tenant:   cfg.Tenant,
+		Tenant: config.Tenant{
+			ID:       cfg.Tenant.ID,
+			BranchID: normalizeBranchID(cfg.Tenant.BranchID),
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -252,6 +271,11 @@ func (r *Reporter) serveRealtimeSession(ctx context.Context, cfg config.Config, 
 		"config": map[string]any{
 			"broadcast": map[string]any{"self": false},
 			"presence":  map[string]any{"key": presenceKey},
+			// The channel MUST be private: the SaaS publishes commands with
+			// private=true and the RLS policies on realtime.messages only allow
+			// private channels. Joining as a public channel silently drops every
+			// broadcast and also lets a tenant join another tenant's channel.
+			"private": true,
 		},
 	}
 	if tok := strings.TrimSpace(boot.AccessToken); tok != "" {
@@ -353,7 +377,7 @@ func (r *Reporter) serveRealtimeSession(ctx context.Context, cfg config.Config, 
 							"hostname":  r.hostname,
 							"version":   version.Version,
 							"tenant_id": cfg.Tenant.ID,
-							"branch_id": cfg.Tenant.BranchID,
+							"branch_id": normalizeBranchID(cfg.Tenant.BranchID),
 							"online_at": time.Now().UTC().Format(time.RFC3339),
 						},
 					})
