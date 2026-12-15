@@ -168,6 +168,27 @@ func (b *Builder) DoubleHeight(on bool) *Builder {
 	return b
 }
 
+// Size sets independent width and height multipliers (GS ! n), clamped to 1..8.
+func (b *Builder) Size(width int, height int) *Builder {
+	if width < 1 {
+		width = 1
+	}
+	if width > 8 {
+		width = 8
+	}
+	if height < 1 {
+		height = 1
+	}
+	if height > 8 {
+		height = 8
+	}
+	n := byte(((width - 1) << 4) | (height - 1))
+	b.buf.WriteByte(gs)
+	b.buf.WriteByte('!')
+	b.buf.WriteByte(n)
+	return b
+}
+
 // SelectCodePage issues ESC t n with the value looked up from the table in
 // codepages.go. Unknown names return an error and the builder is left
 // untouched.

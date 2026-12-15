@@ -39,6 +39,7 @@ import (
 	"github.com/tomapedidos/print-agent/internal/eventbus"
 	"github.com/tomapedidos/print-agent/internal/logging"
 	"github.com/tomapedidos/print-agent/internal/printer"
+	"github.com/tomapedidos/print-agent/internal/printtemplate"
 	"github.com/tomapedidos/print-agent/internal/queue"
 	"github.com/tomapedidos/print-agent/internal/server"
 	"github.com/tomapedidos/print-agent/internal/service"
@@ -71,6 +72,8 @@ func main() {
 		fmt.Println(version.String())
 	case "init-config":
 		runInitConfig(os.Args[2:])
+	case "render-layout":
+		runRenderLayout(os.Args[2:])
 	case "doctor":
 		runDoctor(os.Args[2:])
 	case "update", "self-update":
@@ -109,6 +112,7 @@ Subcommands:
   version                Print version and exit.
   init-config [path]     Write a starter config to path.
   doctor                 Print environment diagnostics.
+  render-layout          Resolve a declarative template into canonical layout JSON.
   update [--version tag] Download, verify SHA256, and replace binary.
   help                   Print this help.
   install   [--config]   Install as OS service (launchd / systemd / SCM).
@@ -151,6 +155,37 @@ func runInitConfig(args []string) {
 		os.Exit(1)
 	}
 	fmt.Printf("wrote starter config to %s\n", *path)
+}
+
+func runRenderLayout(args []string) {
+	fs := flag.NewFlagSet("render-layout", flag.ExitOnError)
+	input := fs.String("input", "", "path to render envelope JSON")
+	columns := fs.Int("columns", 0, "effective printer columns")
+	printableWidthDots := fs.Int("printable-width-dots", 0, "printable raster width in dots")
+	_ = fs.Parse(args)
+	if *input == "" {
+		fmt.Fprintln(os.Stderr, "--input is required")
+		os.Exit(2)
+	}
+	raw, err := os.ReadFile(*input)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "read input: %v\n", err)
+		os.Exit(1)
+	}
+	layout, err := printtemplate.RenderEnvelopeToLayout(raw, *columns, *printableWidthDots)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "render layout: %v\n", err)
+		os.Exit(1)
+	}
+	encoded, err := printtemplate.MarshalCanonicalLayout(layout)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "marshal layout: %v\n", err)
+		os.Exit(1)
+	}
+	if _, err := os.Stdout.Write(encoded); err != nil {
+		fmt.Fprintf(os.Stderr, "write layout: %v\n", err)
+		os.Exit(1)
+	}
 }
 
 func runDoctor(args []string) {

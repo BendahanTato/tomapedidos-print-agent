@@ -1,12 +1,14 @@
 package server
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
 
 	"github.com/tomapedidos/print-agent/internal/escpos"
 	"github.com/tomapedidos/print-agent/internal/printer"
+	"github.com/tomapedidos/print-agent/internal/printtemplate"
 	"github.com/tomapedidos/print-agent/internal/queue"
 )
 
@@ -14,14 +16,15 @@ import (
 // POST /print/batch (multiple jobs). The same struct is used in both
 // endpoints; /print/batch wraps a slice.
 type PrintJob struct {
-	JobID     string      `json:"job_id,omitempty"`
-	PrinterID string      `json:"printer_id"`
-	Template  string      `json:"template,omitempty"` // "kitchen" | "cash" | "receipt"
-	Header    PrintHeader `json:"header"`
-	Items     []PrintItem `json:"items"`
-	Footer    string      `json:"footer,omitempty"`
-	QRCode    string      `json:"qr_code,omitempty"`
-	Options   PrintOpts   `json:"options,omitempty"`
+	JobID     string          `json:"job_id,omitempty"`
+	PrinterID string          `json:"printer_id"`
+	Template  string          `json:"template,omitempty"` // "kitchen" | "cash" | "receipt"
+	Header    PrintHeader     `json:"header"`
+	Items     []PrintItem     `json:"items"`
+	Footer    string          `json:"footer,omitempty"`
+	QRCode    string          `json:"qr_code,omitempty"`
+	Options   PrintOpts       `json:"options,omitempty"`
+	Render    json.RawMessage `json:"render,omitempty"`
 }
 
 // PrintHeader mirrors escpos.Header. Kept separate so the JSON contract
@@ -74,18 +77,38 @@ type BatchResponse struct {
 
 // JobRef is the per-job slice of a batch response.
 type JobRef struct {
-	JobID     string `json:"job_id"`
-	PrinterID string `json:"printer_id"`
-	Status    string `json:"status"`
-	Bytes     int    `json:"bytes,omitempty"`
+	JobID            string   `json:"job_id"`
+	PrinterID        string   `json:"printer_id"`
+	Status           string   `json:"status"`
+	Bytes            int      `json:"bytes,omitempty"`
+	RenderMode       string   `json:"render_mode,omitempty"`
+	TemplateID       string   `json:"template_id,omitempty"`
+	TemplateRevision int      `json:"template_revision,omitempty"`
+	Warnings         []string `json:"warnings,omitempty"`
 }
 
 // SingleResponse is the body of POST /print (single job).
 type SingleResponse struct {
-	JobID     string `json:"job_id"`
-	PrinterID string `json:"printer_id"`
-	Status    string `json:"status"`
-	Bytes     int    `json:"bytes"`
+	JobID            string   `json:"job_id"`
+	PrinterID        string   `json:"printer_id"`
+	Status           string   `json:"status"`
+	Bytes            int      `json:"bytes"`
+	RenderMode       string   `json:"render_mode,omitempty"`
+	TemplateID       string   `json:"template_id,omitempty"`
+	TemplateRevision int      `json:"template_revision,omitempty"`
+	Warnings         []string `json:"warnings,omitempty"`
+}
+
+type renderMetadata struct {
+	mode             string
+	templateID       string
+	templateRevision int
+	warnings         []string
+}
+
+type submittedJob struct {
+	job      *queue.Job
+	metadata renderMetadata
 }
 
 // printHandler accepts a single job and enqueues it.
@@ -95,7 +118,7 @@ func printHandler(d Deps) http.HandlerFunc {
 		if !decodeJSON(w, r, d.Log, &req) {
 			return
 		}
-		job, err := submitJob(d, req)
+		result, err := submitJob(d, req)
 		if err != nil {
 			if errors.Is(err, queue.ErrDuplicate) {
 				writeJSON(w, http.StatusAccepted, SingleResponse{
@@ -117,10 +140,14 @@ func printHandler(d Deps) http.HandlerFunc {
 			return
 		}
 		writeJSON(w, http.StatusAccepted, SingleResponse{
-			JobID:     job.ID,
-			PrinterID: job.PrinterID,
-			Status:    string(job.Status),
-			Bytes:     job.Bytes,
+			JobID:            result.job.ID,
+			PrinterID:        result.job.PrinterID,
+			Status:           string(result.job.Status),
+			Bytes:            result.job.Bytes,
+			RenderMode:       result.metadata.mode,
+			TemplateID:       result.metadata.templateID,
+			TemplateRevision: result.metadata.templateRevision,
+			Warnings:         result.metadata.warnings,
 		})
 	}
 }
@@ -137,7 +164,7 @@ func printBatchHandler(d Deps) http.HandlerFunc {
 		}
 		resp := BatchResponse{Jobs: make([]JobRef, 0, len(req.Jobs))}
 		for _, j := range req.Jobs {
-			job, err := submitJob(d, j)
+			result, err := submitJob(d, j)
 			if err != nil {
 				if errors.Is(err, queue.ErrDuplicate) {
 					resp.Jobs = append(resp.Jobs, JobRef{
@@ -165,10 +192,14 @@ func printBatchHandler(d Deps) http.HandlerFunc {
 				return
 			}
 			resp.Jobs = append(resp.Jobs, JobRef{
-				JobID:     job.ID,
-				PrinterID: job.PrinterID,
-				Status:    string(job.Status),
-				Bytes:     job.Bytes,
+				JobID:            result.job.ID,
+				PrinterID:        result.job.PrinterID,
+				Status:           string(result.job.Status),
+				Bytes:            result.job.Bytes,
+				RenderMode:       result.metadata.mode,
+				TemplateID:       result.metadata.templateID,
+				TemplateRevision: result.metadata.templateRevision,
+				Warnings:         result.metadata.warnings,
 			})
 		}
 		writeJSON(w, http.StatusAccepted, resp)
@@ -178,7 +209,7 @@ func printBatchHandler(d Deps) http.HandlerFunc {
 // submitJob renders the ESC/POS bytes and pushes the job onto the queue.
 // The actual write to the physical printer is performed asynchronously
 // by the worker pool.
-func submitJob(d Deps, req PrintJob) (*queue.Job, error) {
+func submitJob(d Deps, req PrintJob) (*submittedJob, error) {
 	info, ok := d.Registry.Get(req.PrinterID)
 	if !ok {
 		return nil, errPrinterNotFound{ID: req.PrinterID}
@@ -186,37 +217,116 @@ func submitJob(d Deps, req PrintJob) (*queue.Job, error) {
 	if len(req.Items) == 0 {
 		return nil, escpos.ErrEmptyPayload
 	}
-	payload, err := renderToBytes(info, req)
+	rendered, err := renderToBytes(info, req)
 	if err != nil {
 		return nil, err
 	}
 	preview := renderPreview(req)
-	job, err := d.Queue.Submit(req.PrinterID, req.JobID, payload, preview)
+	job, err := d.Queue.Submit(req.PrinterID, req.JobID, rendered.payload, preview)
 	if err != nil {
 		if job == nil {
 			return nil, queue.ErrDuplicate
 		}
-		// ErrDuplicate is fine; return the existing job so the caller
-		// knows the print was already accepted.
-		return job, nil
+		return &submittedJob{job: job, metadata: rendered.metadata}, nil
 	}
-	return job, nil
+	return &submittedJob{job: job, metadata: rendered.metadata}, nil
 }
 
-// renderToBytes turns the request payload into ESC/POS bytes using the
-// appropriate template (kitchen vs receipt/cash).
-func renderToBytes(info printer.Info, req PrintJob) ([]byte, error) {
+type renderedPayload struct {
+	payload  []byte
+	metadata renderMetadata
+}
+
+func repeatPayload(payload []byte, copies int) []byte {
+	if copies <= 1 {
+		return payload
+	}
+	out := make([]byte, 0, len(payload)*copies)
+	for i := 0; i < copies; i++ {
+		out = append(out, payload...)
+	}
+	return out
+}
+
+func effectiveChars(info printer.Info) int {
+	if info.CharsPerLine > 0 {
+		return info.CharsPerLine
+	}
+	return 42
+}
+
+func effectiveCodePage(info printer.Info) string {
+	if info.CodePage != "" {
+		return info.CodePage
+	}
+	return "cp850"
+}
+
+func renderToBytes(info printer.Info, req PrintJob) (*renderedPayload, error) {
+	chars := effectiveChars(info)
+	dots := info.PrintableWidthDots
+	if dots <= 0 {
+		dots = chars * 12
+	}
+	if len(req.Render) > 0 {
+		envelope, envelopeErr := printtemplate.ParseEnvelope(req.Render)
+		if envelopeErr == nil {
+			layout, layoutErr := printtemplate.BuildLayout(envelope, chars, dots)
+			if layoutErr == nil {
+				var payload []byte
+				var renderErr error
+				if info.Type == "usb-office" || info.Type == "usb-gdi" {
+					payload, renderErr = printtemplate.RenderPlainText(layout, info.Type == "usb-office")
+				} else {
+					payload, renderErr = printtemplate.RenderESCpos(layout, effectiveCodePage(info))
+				}
+				if renderErr == nil {
+					return &renderedPayload{
+						payload: repeatPayload(payload, req.Options.Copies),
+						metadata: renderMetadata{
+							mode:             "declarative_v1",
+							templateID:       envelope.Template.ID,
+							templateRevision: envelope.Template.Revision,
+							warnings:         layout.Warnings,
+						},
+					}, nil
+				}
+				envelopeErr = renderErr
+			} else {
+				envelopeErr = layoutErr
+			}
+		}
+		fallback, fallbackErr := renderLegacy(info, req)
+		if fallbackErr != nil {
+			return nil, fallbackErr
+		}
+		fallback.metadata.mode = "legacy_fallback"
+		fallback.metadata.warnings = append(fallback.metadata.warnings, "declarative_render_failed: "+envelopeErr.Error())
+		return fallback, nil
+	}
+	return renderLegacy(info, req)
+}
+
+func renderLegacy(info printer.Info, req PrintJob) (*renderedPayload, error) {
+	var payload []byte
+	var err error
 	if info.Type == "usb-office" || info.Type == "usb-gdi" {
-		return renderOfficePlainText(req, info.Type)
+		payload, err = renderOfficePlainText(req, info.Type)
+	} else {
+		payload, err = renderLegacyESCpos(info, req)
 	}
-	codePage := info.CodePage
-	if codePage == "" {
-		codePage = "cp850"
+	if err != nil {
+		return nil, err
 	}
-	chars := info.CharsPerLine
-	if chars <= 0 {
-		chars = 42
-	}
+	return &renderedPayload{
+		payload:  repeatPayload(payload, req.Options.Copies),
+		metadata: renderMetadata{mode: "legacy", warnings: []string{}},
+	}, nil
+}
+
+func renderLegacyESCpos(info printer.Info, req PrintJob) ([]byte, error) {
+	codePage := effectiveCodePage(info)
+	chars := effectiveChars(info)
 	header := escpos.Header{
 		OrderNumber:   req.Header.OrderNumber,
 		CustomerName:  req.Header.CustomerName,
@@ -246,7 +356,7 @@ func renderToBytes(info printer.Info, req PrintJob) ([]byte, error) {
 	opts := escpos.Options{
 		Cut:              cut,
 		OpenCashDrawer:   req.Options.OpenCashDrawer,
-		Copies:           req.Options.Copies,
+		Copies:           1,
 		FeedLinesBefore:  req.Options.FeedLinesBefore,
 		ItemDoubleHeight: info.ItemDoubleHeight,
 		Footer:           req.Footer,
@@ -282,7 +392,7 @@ func renderOfficePlainText(req PrintJob, printerType string) ([]byte, error) {
 		})
 	}
 	opts := escpos.Options{
-		Copies:     req.Options.Copies,
+		Copies:     1,
 		EncodeANSI: printerType == "usb-office",
 		Footer:     req.Footer,
 		QRCode:     req.QRCode,
@@ -296,6 +406,15 @@ func renderOfficePlainText(req PrintJob, printerType string) ([]byte, error) {
 // renderPreview produces a plain-text representation of the ticket for
 // display in the web panel jobs view.
 func renderPreview(req PrintJob) string {
+	if len(req.Render) > 0 {
+		layout, err := printtemplate.RenderEnvelopeToLayout(req.Render, 42, 504)
+		if err == nil {
+			plain, plainErr := printtemplate.RenderPlainText(layout, false)
+			if plainErr == nil {
+				return string(plain)
+			}
+		}
+	}
 	header := escpos.Header{
 		OrderNumber:   req.Header.OrderNumber,
 		CustomerName:  req.Header.CustomerName,
@@ -314,7 +433,7 @@ func renderPreview(req PrintJob) string {
 			Notes:     it.Notes,
 		})
 	}
-	opts := escpos.Options{Copies: req.Options.Copies}
+	opts := escpos.Options{Copies: 1}
 	b, err := escpos.RenderKitchenPlainText(header, items, opts)
 	if err != nil {
 		return ""
