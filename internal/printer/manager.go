@@ -19,17 +19,20 @@ import (
 // required fields are missing (Validate should have caught this already).
 func NewFromConfig(ctx context.Context, p config.Printer) (Printer, Info, error) {
 	info := Info{
-		ID:               p.ID,
-		Name:             p.Name,
-		Type:             p.Type,
-		Host:             p.Host,
-		Port:             p.Port,
-		SystemName:       p.SystemName,
-		FilePath:         p.FilePath,
-		CodePage:         p.CodePage,
-		CharsPerLine:     p.CharsPerLine,
-		Cut:              p.Cut,
-		ItemDoubleHeight: p.ItemDoubleHeight,
+		ID:                 p.ID,
+		Name:               p.Name,
+		Type:               p.Type,
+		Host:               p.Host,
+		Port:               p.Port,
+		SystemName:         p.SystemName,
+		FilePath:           p.FilePath,
+		CodePage:           p.CodePage,
+		CharsPerLine:       p.CharsPerLine,
+		Cut:                p.Cut,
+		ItemDoubleHeight:   p.ItemDoubleHeight,
+		PaperWidthMM:       p.PaperWidthMM,
+		PrintableWidthDots: p.PrintableWidthDots,
+		Features:           p.Features,
 	}
 	switch p.Type {
 	case "network":
@@ -212,4 +215,3 @@ func printerConfigChanged(cur Info, next config.Printer) bool {
 	}
 	return false
 }
-

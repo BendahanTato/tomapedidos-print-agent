@@ -1,0 +1,183 @@
+{
+  "schema": "tomapedidos.print-template",
+  "version": 1,
+  "template": {
+    "schema": "tomapedidos.print-template",
+    "version": 1,
+    "id": "builtin.voucher.v1",
+    "revision": 1,
+    "kind": "payment_voucher",
+    "name": "Voucher de pago",
+    "paper": {
+      "width_mm": 58
+    },
+    "blocks": [
+      {
+        "id": "head",
+        "enabled": true,
+        "type": "business_header",
+        "fields": [
+          "name",
+          "tax_id"
+        ]
+      },
+      {
+        "id": "title",
+        "enabled": true,
+        "style": {
+          "align": "center",
+          "bold": true,
+          "underline": false,
+          "width": 1,
+          "height": 1
+        },
+        "type": "text",
+        "content": "VOUCHER {{order.number}}"
+      },
+      {
+        "id": "sep1",
+        "enabled": true,
+        "type": "separator",
+        "character": "="
+      },
+      {
+        "id": "totals",
+        "enabled": true,
+        "type": "totals",
+        "rows": [
+          {
+            "field": "total",
+            "label": "Total"
+          },
+          {
+            "field": "payment_method",
+            "label": "Pago"
+          }
+        ]
+      },
+      {
+        "id": "logo",
+        "enabled": true,
+        "type": "logo",
+        "source": "business.logo",
+        "max_width_percent": 40
+      }
+    ],
+    "options": {
+      "cut": "partial",
+      "feed_lines_before": 3,
+      "open_cash_drawer": false
+    }
+  },
+  "data": {
+    "business": {
+      "name": "Pizzería Donatello",
+      "legal_name": "Donatello S.A.",
+      "tax_id": "RUT 219999990019",
+      "address": "Av. Principal 1234",
+      "phone": "+598 99 123 456"
+    },
+    "branch": {
+      "name": "Casa central",
+      "address": "Av. Principal 1234",
+      "phone": "+598 99 123 456"
+    },
+    "order": {
+      "id": "order-sample",
+      "number": 105,
+      "created_at": "2026-12-15T12:30:00.000Z",
+      "delivery_method": "DELIVERY",
+      "notes": "Timbre no anda",
+      "payment_method": "Efectivo"
+    },
+    "customer": {
+      "name": "Gonzalo Fernández",
+      "phone": "099 111 222",
+      "address": "Av. Brasil 2500 - Apto 802"
+    },
+    "items": [
+      {
+        "quantity": 2,
+        "name": "Pizza Napolitana con muzzarella extra y orégano",
+        "modifiers": [
+          "Extra ajo",
+          "Sin aceitunas"
+        ],
+        "notes": "Bien cocida",
+        "unit_price": 500,
+        "subtotal": 1000
+      },
+      {
+        "quantity": 1,
+        "name": "Cerveza IPA",
+        "modifiers": [],
+        "notes": "",
+        "unit_price": 200,
+        "subtotal": 200
+      }
+    ],
+    "other_items": [
+      {
+        "quantity": 1,
+        "name": "Fainá clásico",
+        "modifiers": [],
+        "notes": "",
+        "unit_price": 120,
+        "subtotal": 120
+      }
+    ],
+    "totals": {
+      "subtotal": 1200,
+      "delivery_fee": 100,
+      "discount": 50,
+      "total": 1250
+    },
+    "payment": {
+      "id": "pay-sample",
+      "method": "Efectivo",
+      "status": "paid",
+      "amount": 1250,
+      "paid_at": "2026-12-15T12:31:00.000Z"
+    },
+    "cash_session": {
+      "id": "cash-sample",
+      "opened_at": "2026-12-15T08:00:00.000Z",
+      "closed_at": "2026-12-15T16:00:00.000Z",
+      "opening_amount": 1000,
+      "expected_amount": 2450,
+      "actual_amount": 2400,
+      "difference": -50,
+      "notes": "Turno tarde"
+    },
+    "cash_movements": [
+      {
+        "created_at": "2026-12-15T12:31:00.000Z",
+        "type": "sale",
+        "amount": 1250,
+        "payment_method": "cash",
+        "notes": "Pedido #105",
+        "order_number": 105
+      },
+      {
+        "created_at": "2026-12-15T14:00:00.000Z",
+        "type": "expense",
+        "amount": 200,
+        "payment_method": "cash",
+        "notes": "Compra de insumos",
+        "order_number": null
+      }
+    ],
+    "tracking": {
+      "url": "https://tomapedidos.online/order/105"
+    }
+  },
+  "assets": {
+    "business.logo": {
+      "mime_type": "image/png",
+      "data_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "sha256": "sample-logo-sha",
+      "width_px": 1,
+      "height_px": 1
+    }
+  }
+}
