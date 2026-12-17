@@ -22,6 +22,10 @@ func alignmentCode(align string) int {
 	}
 }
 
+func fontCode(font string) bool {
+	return font == "compact"
+}
+
 func eccByte(level string) byte {
 	switch level {
 	case "L":
@@ -49,11 +53,13 @@ func RenderESCpos(layout *Layout, codePage string) ([]byte, error) {
 				style = *operation.Style
 			}
 			builder.Alignment(alignmentCode(style.Align))
+			builder.Font(fontCode(style.Font))
 			builder.Bold(style.Bold)
 			builder.Underline(style.Underline)
 			builder.Size(style.Width, style.Height)
 			builder.TextLine(operation.Text)
 			builder.Size(1, 1)
+			builder.Font(false)
 			builder.Bold(false)
 			builder.Underline(false)
 			builder.Alignment(0)

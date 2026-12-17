@@ -87,6 +87,64 @@ func TestRenderESCposContainsExpectedCommands(t *testing.T) {
 	}
 }
 
+func TestRenderESCposSelectsFont(t *testing.T) {
+	cases := []struct {
+		name string
+		font string
+		want []byte
+	}{
+		{"compact", "compact", []byte{0x1b, 0x4d, 0x01}},
+		{"standard", "standard", []byte{0x1b, 0x4d, 0x00}},
+		{"default", "", []byte{0x1b, 0x4d, 0x00}},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			layout := &Layout{Schema: LayoutName, Version: Version, Columns: 42, Warnings: []string{}, Operations: []Operation{
+				{Type: "text", Text: "Ticket", Style: &Style{Align: "left", Width: 1, Height: 1, Font: testCase.font}},
+			}}
+			payload, err := RenderESCpos(layout, "cp850")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Contains(payload, testCase.want) {
+				t.Fatalf("expected font command %x in payload: %x", testCase.want, payload)
+			}
+		})
+	}
+}
+
+func TestBusinessHeaderHonorsExplicitAlignment(t *testing.T) {
+	envelope := func(style string) []byte {
+		styleFragment := ""
+		if style != "" {
+			styleFragment = `,"style":{"align":"` + style + `","bold":false,"underline":false,"width":1,"height":1}`
+		}
+		return []byte(`{"schema":"tomapedidos.print-template","version":1,"template":{"schema":"tomapedidos.print-template","version":1,"id":"x","revision":1,"kind":"kitchen_ticket","name":"X","paper":{"width_mm":80},"blocks":[{"type":"business_header","id":"h","fields":["name"]` + styleFragment + `}],"options":{"cut":"partial","feed_lines_before":0,"open_cash_drawer":false}},"data":{"business":{"name":"ACME"},"branch":{},"order":{},"customer":{},"items":[],"other_items":[],"totals":{},"payment":{},"cash_session":{},"cash_movements":[],"tracking":{}},"assets":{}}`)
+	}
+	cases := []struct {
+		name  string
+		style string
+		want  string
+	}{
+		{"defaults_to_center", "", "center"},
+		{"respects_left", "left", "left"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			layout, err := RenderEnvelopeToLayout(envelope(testCase.style), 42, 504)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(layout.Operations) == 0 || layout.Operations[0].Style == nil {
+				t.Fatal("expected a styled text operation")
+			}
+			if layout.Operations[0].Style.Align != testCase.want {
+				t.Fatalf("got align %q want %q", layout.Operations[0].Style.Align, testCase.want)
+			}
+		})
+	}
+}
+
 func TestRenderPlainTextPadsAndPlacesQR(t *testing.T) {
 	layout := &Layout{Schema: LayoutName, Version: Version, Columns: 10, Warnings: []string{}, Operations: []Operation{
 		{Type: "text", Text: "Hola", Style: &Style{Align: "center", Bold: false, Underline: false, Width: 1, Height: 1}},

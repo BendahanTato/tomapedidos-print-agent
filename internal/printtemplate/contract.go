@@ -21,6 +21,10 @@ type Style struct {
 	Underline bool   `json:"underline"`
 	Width     int    `json:"width"`
 	Height    int    `json:"height"`
+	// Font is optional and backward compatible: "compact" selects ESC/POS
+	// Font B; empty or "standard" selects Font A. Older agents reject unknown
+	// fields, so the web editor only emits this key for non-standard fonts.
+	Font string `json:"font,omitempty"`
 }
 
 type When struct {

@@ -291,13 +291,17 @@ func renderAnyBlock(block any, envelope *RenderEnvelope, out *layoutBuilder) err
 			return nil
 		}
 		style := typed.style()
+		align := "center"
+		if typed.Style != nil && typed.Style.Align != "" {
+			align = typed.Style.Align
+		}
 		for _, field := range typed.Fields {
 			value, ok := getVariable(envelope.Data, "business."+field)
 			if !ok || value == nil || value == "" {
 				continue
 			}
 			lineStyle := style
-			lineStyle.Align = "center"
+			lineStyle.Align = align
 			lineStyle.Bold = field == "name" || style.Bold
 			out.text(formatValue(field, value), lineStyle)
 		}
