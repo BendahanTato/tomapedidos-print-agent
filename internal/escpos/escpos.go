@@ -140,6 +140,20 @@ func (b *Builder) Underline(on bool) *Builder {
 	return b
 }
 
+// Font selects the printer character font (ESC M n): n=0 Font A (standard),
+// n=1 Font B (compact). Not every thermal model supports both, but Font A is
+// the universal fallback.
+func (b *Builder) Font(compact bool) *Builder {
+	b.buf.WriteByte(esc)
+	b.buf.WriteByte('M')
+	if compact {
+		b.buf.WriteByte(1)
+	} else {
+		b.buf.WriteByte(0)
+	}
+	return b
+}
+
 // DoubleSize toggles the 2x width / height flag (GS ! n).
 func (b *Builder) DoubleSize(on bool) *Builder {
 	var n byte
